@@ -2,6 +2,8 @@ import html
 import inspect
 import json
 import pickle
+import sys
+import types
 from datetime import datetime
 from pathlib import Path
 
@@ -340,6 +342,39 @@ def sentiment_bar(df, x, y):
     chart(fig)
 
 
+# ---------- Tokenizer unpickling shim for Keras 3 paths ----------
+class _KerasSrcUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        if module.startswith("keras.src.preprocessing"):
+            remapped = module.replace(
+                "keras.src.preprocessing", "tensorflow.keras.preprocessing", 1
+            )
+            try:
+                return super().find_class(remapped, name)
+            except Exception:
+                pass
+        if module == "keras.src.legacy.preprocessing.text":
+            for candidate in (
+                "keras.preprocessing.text",
+                "tensorflow.keras.preprocessing.text",
+            ):
+                try:
+                    return super().find_class(candidate, name)
+                except Exception:
+                    continue
+        return super().find_class(module, name)
+
+
+def _load_tokenizer(path):
+    try:
+        with open(path, "rb") as f:
+            return pickle.load(f)
+    except ModuleNotFoundError:
+        sys.modules.setdefault("keras.src", types.ModuleType("keras.src"))
+        with open(path, "rb") as f:
+            return _KerasSrcUnpickler(f).load()
+
+
 # ---------- Model loading with cross-version Keras fallback ----------
 def _build_bilstm_fallback(metadata, num_classes):
     vocab_size = int(metadata.get("vocab_size", 30000))
@@ -391,8 +426,7 @@ def load_artifacts():
     for path in paths:
         if not path.exists():
             raise FileNotFoundError(f"{path.name} not found")
-    with open(paths[1], "rb") as f:
-        tokenizer = pickle.load(f)
+    tokenizer = _load_tokenizer(paths[1])
     with open(paths[2], "r", encoding="utf-8") as f:
         metadata = json.load(f)
     if "vocab_size" not in metadata:
