@@ -13,7 +13,6 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 import tensorflow as tf
-from tensorflow.keras.layers import Bidirectional, Dense, Dropout, Embedding, Input, LSTM
 from tensorflow.keras.preprocessing.sequence import pad_sequences
 
 from preprocess import clean_text, find_text_column
@@ -207,7 +206,6 @@ SAMPLES = [
 
 
 def use_sample(text):
-    # Runs before the text area is drawn on the next rerun, so this assignment is allowed.
     st.session_state.review_text = text
 
 
@@ -226,7 +224,6 @@ def kpi(column, label, value, note):
 
 
 def table(df, limit=200):
-    # HTML table so that it follows the theme toggle; all cell text is escaped.
     view = df.head(limit)
     head = "".join(f"<th>{html.escape(str(c))}</th>" for c in view.columns)
     body = "".join(
@@ -376,7 +373,7 @@ def _load_tokenizer(path):
             return _KerasSrcUnpickler(f).load()
 
 
-# ---------- Model loading with cross-version Keras fallback ----------
+# ---------- Model loading with direct weights fallback ----------
 def _build_bilstm_fallback(metadata, num_classes):
     vocab_size = int(metadata.get("vocab_size", 30000))
     max_len = int(metadata.get("max_len", 100))
@@ -384,82 +381,56 @@ def _build_bilstm_fallback(metadata, num_classes):
     lstm_units = int(metadata.get("lstm_units", 64))
     dropout_rate = float(metadata.get("dropout", 0.35))
 
-    inputs = Input(shape=(max_len,))
-    x = Embedding(input_dim=vocab_size, output_dim=embed_dim, mask_zero=True)(inputs)
-    x = Bidirectional(LSTM(lstm_units, return_sequences=False))(x)
-    x = Dropout(dropout_rate)(x)
-    x = Dense(64, activation="relu")(x)
-    x = Dropout(0.25)(x)
-    outputs = Dense(num_classes, activation="softmax")(x)
+    inputs = tf.keras.Input(shape=(max_len,))
+    x = tf.keras.layers.Embedding(input_dim=vocab_size, output_dim=embed_dim, mask_zero=True)(inputs)
+    x = tf.keras.layers.Bidirectional(tf.keras.layers.LSTM(lstm_units, return_sequences=False))(x)
+    x = tf.keras.layers.Dropout(dropout_rate)(x)
+    x = tf.keras.layers.Dense(64, activation="relu")(x)
+    x = tf.keras.layers.Dropout(0.25)(x)
+    outputs = tf.keras.layers.Dense(num_classes, activation="softmax")(x)
     return tf.keras.Model(inputs=inputs, outputs=outputs)
-
-
-def _load_patched_keras_archive(model_path):
-    with zipfile.ZipFile(model_path, "r") as zin:
-        if "config.json" not in zin.namelist():
-            raise ValueError("config.json missing in .keras archive")
-        cfg = json.loads(zin.read("config.json").decode("utf-8"))
-
-        def _clean_node(obj):
-            if isinstance(obj, dict):
-                obj.pop("batch_input_shape", None)
-                for v in obj.values():
-                    _clean_node(v)
-            elif isinstance(obj, list):
-                for v in obj:
-                    _clean_node(v)
-
-        _clean_node(cfg)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            patched_path = Path(tmpdir) / "patched.keras"
-            with zipfile.ZipFile(patched_path, "w", zipfile.ZIP_DEFLATED) as zout:
-                for item in zin.infolist():
-                    data = zin.read(item.filename)
-                    if item.filename == "config.json":
-                        data = json.dumps(cfg).encode("utf-8")
-                    zout.writestr(item, data)
-            return tf.keras.models.load_model(patched_path, compile=False)
 
 
 def _load_keras_model(model_path, metadata):
     errors = []
-
-    try:
-        return _load_patched_keras_archive(model_path)
-    except Exception as exc:
-        errors.append(f"patched_archive: {exc}")
-
-    try:
-        return tf.keras.models.load_model(model_path, compile=False, safe_mode=False)
-    except Exception as exc:
-        errors.append(f"safe_mode=False: {exc}")
-
-    weights_file = model_path.parent / "bilstm.weights.h5"
     labels = metadata.get("labels", ["Negative", "Neutral", "Positive"])
-    model = _build_bilstm_fallback(metadata, len(labels))
+
+    # 1. Extract weights directly from .keras archive (avoids Keras 3 Sequential config bug)
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with zipfile.ZipFile(model_path, "r") as zf:
+                weights_member = next(
+                    (
+                        n
+                        for n in zf.namelist()
+                        if n.endswith(".weights.h5") or n.endswith("weights.h5")
+                    ),
+                    None,
+                )
+                if not weights_member:
+                    raise FileNotFoundError(f"No weights file in archive: {zf.namelist()}")
+                extracted = Path(zf.extract(weights_member, tmpdir))
+                model = _build_bilstm_fallback(metadata, len(labels))
+                model.load_weights(extracted)
+                return model
+    except Exception as exc:
+        errors.append(f"zip_weights: {exc}")
+
+    # 2. Local bilstm.weights.h5 if present
+    weights_file = model_path.parent / "bilstm.weights.h5"
     if weights_file.exists():
         try:
+            model = _build_bilstm_fallback(metadata, len(labels))
             model.load_weights(weights_file)
             return model
         except Exception as exc:
             errors.append(f"weights_h5: {exc}")
 
+    # 3. Last resort: Keras load_model with safe_mode=False
     try:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            with zipfile.ZipFile(model_path, "r") as zf:
-                names = zf.namelist()
-                weights_member = next(
-                    (n for n in names if n.endswith(".weights.h5") or n == "model.weights.h5"),
-                    None,
-                )
-                if weights_member:
-                    extracted = Path(zf.extract(weights_member, tmpdir))
-                    model.load_weights(extracted)
-                    return model
-                errors.append(f"zip members: {names}")
+        return tf.keras.models.load_model(model_path, compile=False, safe_mode=False)
     except Exception as exc:
-        errors.append(f"zip_weights: {exc}")
+        errors.append(f"safe_mode=False: {exc}")
 
     raise RuntimeError(" | ".join(errors))
 
