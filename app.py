@@ -3,7 +3,9 @@ import inspect
 import json
 import pickle
 import sys
+import tempfile
 import types
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -12,7 +14,6 @@ import plotly.express as px
 import streamlit as st
 import tensorflow as tf
 from tensorflow.keras.layers import Bidirectional, Dense, Dropout, Embedding, Input, LSTM
-from tensorflow.keras.models import Sequential
 from tensorflow.keras.preprocessing.sequence import pad_sequences
 
 from preprocess import clean_text, find_text_column
@@ -387,6 +388,8 @@ def _build_bilstm_fallback(metadata, num_classes):
     x = Embedding(input_dim=vocab_size, output_dim=embed_dim, mask_zero=True)(inputs)
     x = Bidirectional(LSTM(lstm_units, return_sequences=False))(x)
     x = Dropout(dropout_rate)(x)
+    x = Dense(64, activation="relu")(x)
+    x = Dropout(0.25)(x)
     outputs = Dense(num_classes, activation="softmax")(x)
     return tf.keras.Model(inputs=inputs, outputs=outputs)
 
@@ -394,28 +397,45 @@ def _build_bilstm_fallback(metadata, num_classes):
 def _load_keras_model(model_path, metadata):
     errors = []
 
-    # 1. Standard Keras load
-    try:
-        return tf.keras.models.load_model(model_path, compile=False)
-    except Exception as exc:
-        errors.append(f"standard: {exc}")
-
-    # 2. Keras 3 safe_mode=False fallback for older Sequential/InputLayer configs
+    # 1. Keras 3 safe_mode=False (handles older batch_input_shape configs)
     try:
         return tf.keras.models.load_model(model_path, compile=False, safe_mode=False)
     except TypeError:
-        pass
+        try:
+            return tf.keras.models.load_model(model_path, compile=False)
+        except Exception as exc:
+            errors.append(f"load_model: {exc}")
     except Exception as exc:
         errors.append(f"safe_mode=False: {exc}")
 
-    # 3. Rebuild Functional/Sequential BiLSTM and copy weights from .keras archive
+    # 2. Local weights file if present
+    weights_file = model_path.parent / "bilstm.weights.h5"
+    labels = metadata.get("labels", ["Negative", "Neutral", "Positive"])
+    model = _build_bilstm_fallback(metadata, len(labels))
+
+    if weights_file.exists():
+        try:
+            model.load_weights(weights_file)
+            return model
+        except Exception as exc:
+            errors.append(f"weights_h5: {exc}")
+
+    # 3. Extract weights directly from .keras archive
     try:
-        labels = metadata.get("labels", ["Negative", "Neutral", "Positive"])
-        model = _build_bilstm_fallback(metadata, len(labels))
-        model.load_weights(model_path)
-        return model
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with zipfile.ZipFile(model_path, "r") as zf:
+                names = zf.namelist()
+                weights_member = next(
+                    (n for n in names if n.endswith(".weights.h5") or n == "model.weights.h5"),
+                    None,
+                )
+                if weights_member:
+                    extracted = Path(zf.extract(weights_member, tmpdir))
+                    model.load_weights(extracted)
+                    return model
+                errors.append(f"zip members: {names}")
     except Exception as exc:
-        errors.append(f"rebuild+weights: {exc}")
+        errors.append(f"zip_weights: {exc}")
 
     raise RuntimeError(" | ".join(errors))
 
