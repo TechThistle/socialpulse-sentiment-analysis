@@ -1,0 +1,11 @@
+PROJECT SETUP CHECKLIST
+1. Copy Twitter_Data (1).csv from your existing GitHub repository into data/
+2. Rename it to Twitter_Data.csv
+3. Create Python 3.10/3.11 virtual environment
+4. pip install -r requirements.txt
+5. python train_model.py
+6. streamlit run app.py
+7. Test Positive, Negative and Neutral examples, plus bulk CSV
+8. Record the actual test metrics for your report and viva
+
+This is a starter implementation. Verify the dataset columns and run the training/testing on your own system before submitting.

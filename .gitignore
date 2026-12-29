@@ -1,0 +1,11 @@
+__pycache__/
+.venv/
+venv/
+*.pyc
+.streamlit/
+models/*.keras
+models/*.h5
+models/*.pkl
+models/*.json
+data/*.csv
+!data/.gitkeep
