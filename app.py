@@ -9,16 +9,22 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 import tensorflow as tf
-
+from tensorflow.keras.layers import Bidirectional, Dense, Dropout, Embedding, Input, LSTM
+from tensorflow.keras.models import Sequential
 from tensorflow.keras.preprocessing.sequence import pad_sequences
+
 from preprocess import clean_text, find_text_column
 
 ROOT = Path(__file__).resolve().parent
 MODEL_DIR = ROOT / "models"
 DATA_PATH = ROOT / "data" / "Twitter_Data.csv"
 
-st.set_page_config(page_title="SocialPulse | Twitter Sentiment Analysis", page_icon="📊",
-                   layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(
+    page_title="SocialPulse | Twitter Sentiment Analysis",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
 SENTIMENTS = ["Positive", "Neutral", "Negative"]
 COLORS = {"Positive": "#12A594", "Neutral": "#E2A336", "Negative": "#E5546C"}
@@ -31,16 +37,34 @@ PAGES = {
     "About Project": ":material/info:",
 }
 
+
 # ---------- Theme ----------
 def apply_css(dark):
     if dark:
-        t = dict(bg="#0A1224", card="#131F38", text="#F4F7FF", muted="#9DACC8",
-                 line="#243454", accent="#4C7DFF", soft="#1B2D55")
+        t = dict(
+            bg="#0A1224",
+            card="#131F38",
+            text="#F4F7FF",
+            muted="#9DACC8",
+            line="#243454",
+            accent="#4C7DFF",
+            soft="#1B2D55",
+        )
     else:
-        t = dict(bg="#F5F7FB", card="#FFFFFF", text="#14213D", muted="#5F6C85",
-                 line="#E3E8F1", accent="#2F5BD8", soft="#EAF0FD")
+        t = dict(
+            bg="#F5F7FB",
+            card="#FFFFFF",
+            text="#14213D",
+            muted="#5F6C85",
+            line="#E3E8F1",
+            accent="#2F5BD8",
+            soft="#EAF0FD",
+        )
     variables = "".join(f"--{k}:{v};" for k, v in t.items())
-    st.markdown("<style>@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Sora:wght@600;700&display=swap');" + f":root{{{variables}}}" + """
+    st.markdown(
+        "<style>@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Sora:wght@600;700&display=swap');"
+        + f":root{{{variables}}}"
+        + """
 .stApp, [data-testid="stHeader"] {background:var(--bg); color:var(--text);}
 .stApp :is(h1,h2,h3,p,label,button,input,textarea,td,th) {font-family:'Manrope',sans-serif;}
 .stApp :is(h1,h2,h3,p,label,li), [data-testid="stHeader"] button {color:var(--text);}
@@ -163,7 +187,10 @@ section[data-testid="stSidebar"] .stButton button[kind="primary"] p {color:var(-
 .side-title {font-size:.85rem; font-weight:700; color:var(--text); margin-bottom:.5rem;}
 .side-row {display:flex; justify-content:space-between; gap:.5rem; font-size:.78rem; padding:.3rem 0; border-top:1px solid var(--line); color:var(--muted);}
 .side-row b {color:var(--text); text-align:right;}
-</style>""", unsafe_allow_html=True)
+</style>""",
+        unsafe_allow_html=True,
+    )
+
 
 # ---------- Quick test samples ----------
 SAMPLES = [
@@ -175,17 +202,25 @@ SAMPLES = [
     "slow, and support has not replied. Worst experience so far.",
 ]
 
+
 def use_sample(text):
     # Runs before the text area is drawn on the next rerun, so this assignment is allowed.
     st.session_state.review_text = text
 
+
 # ---------- UI helpers ----------
 def header(title, subtitle):
-    st.html(f'<div class="hero"><div class="title">{title}</div><div class="muted">{subtitle}</div></div>')
+    st.html(
+        f'<div class="hero"><div class="title">{title}</div><div class="muted">{subtitle}</div></div>'
+    )
+
 
 def kpi(column, label, value, note):
-    column.html(f'<div class="kpi"><span class="muted">{label}</span><b>{value}</b>'
-                f'<span class="muted">{note}</span></div>')
+    column.html(
+        f'<div class="kpi"><span class="muted">{label}</span><b>{value}</b>'
+        f'<span class="muted">{note}</span></div>'
+    )
+
 
 def table(df, limit=200):
     # HTML table so that it follows the theme toggle; all cell text is escaped.
@@ -193,48 +228,85 @@ def table(df, limit=200):
     head = "".join(f"<th>{html.escape(str(c))}</th>" for c in view.columns)
     body = "".join(
         "<tr>" + "".join(f"<td>{html.escape(str(v))}</td>" for v in row) + "</tr>"
-        for row in view.itertuples(index=False, name=None))
-    st.html(f'<div class="scroll"><table class="data"><thead><tr>{head}</tr></thead>'
-            f'<tbody>{body}</tbody></table></div>')
+        for row in view.itertuples(index=False, name=None)
+    )
+    st.html(
+        f'<div class="scroll"><table class="data"><thead><tr>{head}</tr></thead>'
+        f"<tbody>{body}</tbody></table></div>"
+    )
     if len(df) > limit:
         st.html(f'<div class="muted">Showing {limit} of {len(df):,} rows.</div>')
+
 
 def chart(fig, height=320, legend=None):
     dark = st.session_state.dark_mode
     ink, grid = ("#F4F7FF", "#243454") if dark else ("#14213D", "#E3E8F1")
     top, bottom = (48 if legend == "top" else 20), (48 if legend == "bottom" else 12)
     fig.update_layout(
-        height=height, width=None, autosize=True, paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)", font=dict(color=ink, family="Manrope, sans-serif", size=12),
-        margin=dict(l=12, r=16, t=top, b=bottom, pad=4), showlegend=legend is not None,
-        legend=dict(title_text="", orientation="h", x=0.5, xanchor="center",
-                    y=1.04 if legend == "top" else -0.04,
-                    yanchor="bottom" if legend == "top" else "top"))
-    axis = dict(gridcolor=grid, automargin=True, title_standoff=12, title_font_size=12,
-                tickfont_size=11, zeroline=False)
+        height=height,
+        width=None,
+        autosize=True,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(color=ink, family="Manrope, sans-serif", size=12),
+        margin=dict(l=12, r=16, t=top, b=bottom, pad=4),
+        showlegend=legend is not None,
+        legend=dict(
+            title_text="",
+            orientation="h",
+            x=0.5,
+            xanchor="center",
+            y=1.04 if legend == "top" else -0.04,
+            yanchor="bottom" if legend == "top" else "top",
+        ),
+    )
+    axis = dict(
+        gridcolor=grid,
+        automargin=True,
+        title_standoff=12,
+        title_font_size=12,
+        tickfont_size=11,
+        zeroline=False,
+    )
     fig.update_xaxes(**axis)
     fig.update_yaxes(**axis)
-    # Newer Streamlit uses width="stretch"; older releases use use_container_width.
-    fit = ({"width": "stretch"} if "width" in inspect.signature(st.plotly_chart).parameters
-           else {"use_container_width": True})
+    fit = (
+        {"width": "stretch"}
+        if "width" in inspect.signature(st.plotly_chart).parameters
+        else {"use_container_width": True}
+    )
     st.plotly_chart(fig, theme=None, config={"responsive": True, "displayModeBar": False}, **fit)
+
 
 def pulse(df):
     share = df["Sentiment"].value_counts(normalize=True) * 100
-    bar = "".join(f'<div style="width:{share.get(s, 0)}%;background:{COLORS[s]}"></div>' for s in SENTIMENTS)
-    key = "".join(f'<span><i class="dot" style="background:{COLORS[s]}"></i>{s} {share.get(s, 0):.1f}%</span>'
-                  for s in SENTIMENTS)
+    bar = "".join(
+        f'<div style="width:{share.get(s, 0)}%;background:{COLORS[s]}"></div>' for s in SENTIMENTS
+    )
+    key = "".join(
+        f'<span><i class="dot" style="background:{COLORS[s]}"></i>{s} {share.get(s, 0):.1f}%</span>'
+        for s in SENTIMENTS
+    )
     st.html(f'<div class="pulse">{bar}</div><div class="legend">{key}</div>')
+
 
 def bullets(items):
     st.html('<ul class="notes">' + "".join(f"<li>{i}</li>" for i in items) + "</ul>")
 
+
 def donut(df):
-    fig = px.pie(sentiment_counts(df), names="Sentiment", values="Count", hole=.7,
-                 color="Sentiment", color_discrete_map=COLORS)
+    fig = px.pie(
+        sentiment_counts(df),
+        names="Sentiment",
+        values="Count",
+        hole=0.7,
+        color="Sentiment",
+        color_discrete_map=COLORS,
+    )
     fig.update_traces(textinfo="percent", textposition="inside")
     fig.update_layout(uniformtext_minsize=11, uniformtext_mode="hide")
     chart(fig, legend="bottom")
+
 
 def insights(df):
     counts = df["Sentiment"].value_counts()
@@ -244,36 +316,90 @@ def insights(df):
     low = int((df["Confidence (%)"] < 60).sum())
     by_class = df.groupby("Sentiment")["Confidence (%)"].mean()
     words = df["Text"].str.split().str.len().groupby(df["Sentiment"]).mean()
-    notes = [f"{html.escape(str(top))} is the largest class: {counts.max():,} of {n:,} tweets ({counts.max() / n:.1%}).",
-             f"Net sentiment (positive share minus negative share) is {net:+.1f} points.",
-             f"{low:,} tweets ({low / n:.1%}) scored below 60% confidence and are worth checking by hand.",
-             f"Average confidence is lowest for {html.escape(str(by_class.idxmin()))} predictions, at {by_class.min():.1f}%."]
+    notes = [
+        f"{html.escape(str(top))} is the largest class: {counts.max():,} of {n:,} tweets ({counts.max() / n:.1%}).",
+        f"Net sentiment (positive share minus negative share) is {net:+.1f} points.",
+        f"{low:,} tweets ({low / n:.1%}) scored below 60% confidence and are worth checking by hand.",
+        f"Average confidence is lowest for {html.escape(str(by_class.idxmin()))} predictions, at {by_class.min():.1f}%.",
+    ]
     if {"Positive", "Negative"} <= set(words.index):
-        notes.append(f"Negative tweets average {words['Negative']:.0f} words; positive tweets average {words['Positive']:.0f}.")
+        notes.append(
+            f"Negative tweets average {words['Negative']:.0f} words; positive tweets average {words['Positive']:.0f}."
+        )
     return notes
+
 
 def sentiment_counts(df):
     counts = df["Sentiment"].value_counts().reindex(SENTIMENTS, fill_value=0)
     return pd.DataFrame({"Sentiment": SENTIMENTS, "Count": counts.values})
+
 
 def sentiment_bar(df, x, y):
     fig = px.bar(df, x=x, y=y, color="Sentiment", color_discrete_map=COLORS)
     fig.update_layout(showlegend=False)
     chart(fig)
 
-# ---------- Model (same pipeline as your original app) ----------
+
+# ---------- Model loading with cross-version Keras fallback ----------
+def _build_bilstm_fallback(metadata, num_classes):
+    vocab_size = int(metadata.get("vocab_size", 30000))
+    max_len = int(metadata.get("max_len", 100))
+    embed_dim = int(metadata.get("embed_dim", 128))
+    lstm_units = int(metadata.get("lstm_units", 64))
+    dropout_rate = float(metadata.get("dropout", 0.35))
+
+    inputs = Input(shape=(max_len,))
+    x = Embedding(input_dim=vocab_size, output_dim=embed_dim, mask_zero=True)(inputs)
+    x = Bidirectional(LSTM(lstm_units, return_sequences=False))(x)
+    x = Dropout(dropout_rate)(x)
+    outputs = Dense(num_classes, activation="softmax")(x)
+    return tf.keras.Model(inputs=inputs, outputs=outputs)
+
+
+def _load_keras_model(model_path, metadata):
+    errors = []
+
+    # 1. Standard Keras load
+    try:
+        return tf.keras.models.load_model(model_path, compile=False)
+    except Exception as exc:
+        errors.append(f"standard: {exc}")
+
+    # 2. Keras 3 safe_mode=False fallback for older Sequential/InputLayer configs
+    try:
+        return tf.keras.models.load_model(model_path, compile=False, safe_mode=False)
+    except TypeError:
+        pass
+    except Exception as exc:
+        errors.append(f"safe_mode=False: {exc}")
+
+    # 3. Rebuild Functional/Sequential BiLSTM and copy weights from .keras archive
+    try:
+        labels = metadata.get("labels", ["Negative", "Neutral", "Positive"])
+        model = _build_bilstm_fallback(metadata, len(labels))
+        model.load_weights(model_path)
+        return model
+    except Exception as exc:
+        errors.append(f"rebuild+weights: {exc}")
+
+    raise RuntimeError(" | ".join(errors))
+
+
 @st.cache_resource
 def load_artifacts():
     paths = [MODEL_DIR / n for n in ("sentiment_model.keras", "tokenizer.pkl", "metadata.json")]
     for path in paths:
         if not path.exists():
             raise FileNotFoundError(f"{path.name} not found")
-    model = tf.keras.models.load_model(paths[0])
     with open(paths[1], "rb") as f:
         tokenizer = pickle.load(f)
     with open(paths[2], "r", encoding="utf-8") as f:
         metadata = json.load(f)
+    if "vocab_size" not in metadata:
+        metadata["vocab_size"] = max(len(getattr(tokenizer, "word_index", {})) + 1, 30000)
+    model = _load_keras_model(paths[0], metadata)
     return model, tokenizer, metadata
+
 
 try:
     model, tokenizer, metadata = load_artifacts()
@@ -281,39 +407,47 @@ except Exception as e:
     st.error(f"Model loading error: {e}")
     st.stop()
 
+
 def predict_texts(texts):
     cleaned = [clean_text(str(x)) for x in texts]
     sequences = tokenizer.texts_to_sequences(cleaned)
-    padded = pad_sequences(sequences, maxlen=int(metadata["max_len"]),
-                           padding="post", truncating="post")
+    padded = pad_sequences(
+        sequences, maxlen=int(metadata["max_len"]), padding="post", truncating="post"
+    )
     predictions = model.predict(padded, batch_size=512, verbose=0)
     labels = metadata.get("labels", ["Negative", "Neutral", "Positive"])
     results = []
     for original, probabilities in zip(texts, predictions):
         index = int(probabilities.argmax())
-        results.append({
-            "Text": str(original),
-            "Sentiment": labels[index],
-            "Confidence (%)": round(float(probabilities[index]) * 100, 2),
-            "Negative (%)": round(float(probabilities[0]) * 100, 2),
-            "Neutral (%)": round(float(probabilities[1]) * 100, 2),
-            "Positive (%)": round(float(probabilities[2]) * 100, 2),
-        })
+        results.append(
+            {
+                "Text": str(original),
+                "Sentiment": labels[index],
+                "Confidence (%)": round(float(probabilities[index]) * 100, 2),
+                "Negative (%)": round(float(probabilities[0]) * 100, 2),
+                "Neutral (%)": round(float(probabilities[1]) * 100, 2),
+                "Positive (%)": round(float(probabilities[2]) * 100, 2),
+            }
+        )
     return pd.DataFrame(results)
+
 
 @st.cache_data
 def load_dataset():
     df = pd.read_csv(DATA_PATH)
     return df, find_text_column(df)
 
+
 def now():
     return datetime.now().strftime("%d %b %Y, %H:%M")
+
 
 @st.cache_data
 def score_sample(size):
     df, column = load_dataset()
     texts = df[column].dropna().head(size).astype(str).tolist()
     return (predict_texts(texts) if texts else pd.DataFrame()), now()
+
 
 metrics = {}
 metrics_path = MODEL_DIR / "metrics.json"
@@ -327,23 +461,35 @@ accuracy_text = f"{float(accuracy) * 100:.2f}%" if accuracy is not None else "Un
 st.session_state.setdefault("page", "Dashboard")
 st.session_state.setdefault("dark_mode", False)
 
+
 def go(name):
     st.session_state.page = name
 
+
 with st.sidebar:
-    st.html('<div class="brand-box"><div class="brand">📊 SocialPulse</div>'
-            '<div class="muted">AI-Based Twitter Sentiment Analysis and Opinion Mining Platform</div></div>')
+    st.html(
+        '<div class="brand-box"><div class="brand">📊 SocialPulse</div>'
+        '<div class="muted">AI-Based Twitter Sentiment Analysis and Opinion Mining Platform</div></div>'
+    )
     st.divider()
     st.html('<div class="nav-label">MENU</div>')
     for name, icon in PAGES.items():
-        st.button(name, icon=icon, key=f"nav_{name}", on_click=go, args=(name,),
-                  type="primary" if st.session_state.page == name else "secondary")
+        st.button(
+            name,
+            icon=icon,
+            key=f"nav_{name}",
+            on_click=go,
+            args=(name,),
+            type="primary" if st.session_state.page == name else "secondary",
+        )
     st.divider()
-    st.html('<div class="side-box"><div class="side-title"><i class="dot" style="background:#12A594"></i>Model ready</div>'
-            '<div class="side-row"><span>Engine</span><b>BiLSTM</b></div>'
-            '<div class="side-row"><span>Classes</span><b>3</b></div>'
-            '<div class="side-row"><span>Dataset</span><b>Twitter</b></div>'
-            f'<div class="side-row"><span>Accuracy</span><b>{accuracy_text}</b></div></div>')
+    st.html(
+        '<div class="side-box"><div class="side-title"><i class="dot" style="background:#12A594"></i>Model ready</div>'
+        '<div class="side-row"><span>Engine</span><b>BiLSTM</b></div>'
+        '<div class="side-row"><span>Classes</span><b>3</b></div>'
+        '<div class="side-row"><span>Dataset</span><b>Twitter</b></div>'
+        f'<div class="side-row"><span>Accuracy</span><b>{accuracy_text}</b></div></div>'
+    )
     st.toggle("Dark theme", key="dark_mode")
 
 apply_css(st.session_state.dark_mode)
@@ -351,19 +497,23 @@ page = st.session_state.page
 
 # ---------- Dashboard ----------
 if page == "Dashboard":
-    header("Twitter Sentiment Intelligence",
-           "Understand public opinion, monitor sentiment patterns and discover insights "
-           "from Twitter data.")
+    header(
+        "Twitter Sentiment Intelligence",
+        "Understand public opinion, monitor sentiment patterns and discover insights "
+        "from Twitter data.",
+    )
     sources = (["Twitter_Data.csv"] if DATA_PATH.exists() else []) + (
-        ["Latest bulk audit"] if "bulk_result" in st.session_state else [])
+        ["Latest bulk audit"] if "bulk_result" in st.session_state else []
+    )
     if not sources:
         st.warning("Add Twitter_Data.csv to the data folder, or run a Bulk CSV Audit.")
         st.stop()
 
     c1, c2, c3 = st.columns([2, 1, 1], vertical_alignment="bottom")
     source = c1.selectbox("Dataset", sources)
-    size = c2.selectbox("Rows from start of file", [100, 500, 2000],
-                        disabled=source != "Twitter_Data.csv")
+    size = c2.selectbox(
+        "Rows from start of file", [100, 500, 2000], disabled=source != "Twitter_Data.csv"
+    )
     c3.button("Refresh data", icon=":material/refresh:", on_click=st.cache_data.clear)
     if source == "Twitter_Data.csv":
         try:
@@ -388,12 +538,20 @@ if page == "Dashboard":
 
     counts = data["Sentiment"].value_counts()
     cards = [("Total tweets", f"{len(data):,}", f"Analysed, {scope}")]
-    cards += [(f"{s} tweets", f"{counts.get(s, 0):,}", f"{counts.get(s, 0) / len(data):.1%} of analysed")
-              for s in ["Positive", "Negative", "Neutral"]]
-    cards += [("Average confidence", f"{data['Confidence (%)'].mean():.1f}%", "Across analysed tweets"),
-              ("Model accuracy", accuracy_text, "From metrics.json")]
+    cards += [
+        (
+            f"{s} tweets",
+            f"{counts.get(s, 0):,}",
+            f"{counts.get(s, 0) / len(data):.1%} of analysed",
+        )
+        for s in ["Positive", "Negative", "Neutral"]
+    ]
+    cards += [
+        ("Average confidence", f"{data['Confidence (%)'].mean():.1f}%", "Across analysed tweets"),
+        ("Model accuracy", accuracy_text, "From metrics.json"),
+    ]
     for start in (0, 3):
-        for col, card in zip(st.columns(3), cards[start:start + 3]):
+        for col, card in zip(st.columns(3), cards[start : start + 3]):
             kpi(col, *card)
 
     left, right = st.columns(2)
@@ -410,8 +568,14 @@ if page == "Dashboard":
         bullets(insights(data))
     with right, st.container(border=True, key="card_confidence"):
         st.subheader("Confidence distribution")
-        fig = px.histogram(data, x="Confidence (%)", color="Sentiment", nbins=20,
-                           color_discrete_map=COLORS, category_orders={"Sentiment": SENTIMENTS})
+        fig = px.histogram(
+            data,
+            x="Confidence (%)",
+            color="Sentiment",
+            nbins=20,
+            color_discrete_map=COLORS,
+            category_orders={"Sentiment": SENTIMENTS},
+        )
         fig.update_layout(yaxis_title_text="Tweets", bargap=0.08)
         chart(fig, legend="top")
 
@@ -426,9 +590,12 @@ elif page == "Dataset Overview":
         st.warning("Twitter_Data.csv was not found in the data folder.")
         st.stop()
     raw, column = load_dataset()
-    facts = [("Rows in file", len(raw)), ("Columns", len(raw.columns)),
-             ("Empty tweets", int(raw[column].isna().sum())),
-             ("Repeated tweets", int(raw[column].dropna().duplicated().sum()))]
+    facts = [
+        ("Rows in file", len(raw)),
+        ("Columns", len(raw.columns)),
+        ("Empty tweets", int(raw[column].isna().sum())),
+        ("Repeated tweets", int(raw[column].dropna().duplicated().sum())),
+    ]
     for col, (label, value) in zip(st.columns(4), facts):
         kpi(col, label, f"{value:,}", "Full dataset")
     with st.spinner("Scoring tweets..."):
@@ -436,25 +603,38 @@ elif page == "Dataset Overview":
     with st.container(border=True, key="card_explorer"):
         st.subheader("Twitter data (first 500 tweets)")
         query = st.text_input("Search tweet text", placeholder="Type a word or phrase")
-        chosen = st.pills("Filter by sentiment", SENTIMENTS, selection_mode="multi", default=SENTIMENTS)
+        chosen = st.pills(
+            "Filter by sentiment", SENTIMENTS, selection_mode="multi", default=SENTIMENTS
+        )
         if not data.empty:
-            found = data[data["Sentiment"].isin(chosen)
-                         & data["Text"].str.contains(query, case=False, regex=False)]
+            found = data[
+                data["Sentiment"].isin(chosen)
+                & data["Text"].str.contains(query, case=False, regex=False)
+            ]
             table(found[["Text", "Sentiment", "Confidence (%)"]])
 
 # ---------- Review Inspector ----------
 elif page == "Review Inspector":
     header("Review Inspector", "Analyse a single tweet or text with the BiLSTM model.")
-    review = st.text_area("Tweet / Text", key="review_text", height=180,
-                          placeholder="Type or paste a tweet here...")
+    review = st.text_area(
+        "Tweet / Text",
+        key="review_text",
+        height=180,
+        placeholder="Type or paste a tweet here...",
+    )
 
     st.subheader("Quick Test Samples")
     with st.container(key="samples"):
         for number, (column, sample) in enumerate(zip(st.columns(3), SAMPLES), start=1):
             preview = sample[:72].rsplit(" ", 1)[0] + "…"
-            column.button(f"**Sample {number}**\n\n{preview}", key=f"sample_{number}",
-                          icon=":material/description:", on_click=use_sample, args=(sample,),
-                          type="primary" if review == sample else "secondary")
+            column.button(
+                f"**Sample {number}**\n\n{preview}",
+                key=f"sample_{number}",
+                icon=":material/description:",
+                on_click=use_sample,
+                args=(sample,),
+                type="primary" if review == sample else "secondary",
+            )
 
     if st.button("Analyse Text", type="primary"):
         if not review.strip():
@@ -463,15 +643,23 @@ elif page == "Review Inspector":
             result = predict_texts([review]).iloc[0]
             left, right = st.columns([1, 1.5])
             sentiment = str(result["Sentiment"])
-            left.html(f'<div class="verdict" style="border-left-color:{COLORS.get(sentiment, "#4C7DFF")}">'
-                      f'<span class="muted">Predicted sentiment</span><b>{html.escape(sentiment)}</b>'
-                      f'{result["Confidence (%)"]:.2f}% confidence</div>')
+            left.html(
+                f'<div class="verdict" style="border-left-color:{COLORS.get(sentiment, "#4C7DFF")}">'
+                f'<span class="muted">Predicted sentiment</span><b>{html.escape(sentiment)}</b>'
+                f'{result["Confidence (%)"]:.2f}% confidence</div>'
+            )
             with right, st.container(border=True, key="card_probability"):
                 st.subheader("Class probabilities")
-                sentiment_bar(pd.DataFrame({
-                    "Sentiment": SENTIMENTS,
-                    "Probability (%)": [result[f"{s} (%)"] for s in SENTIMENTS],
-                }), "Sentiment", "Probability (%)")
+                sentiment_bar(
+                    pd.DataFrame(
+                        {
+                            "Sentiment": SENTIMENTS,
+                            "Probability (%)": [result[f"{s} (%)"] for s in SENTIMENTS],
+                        }
+                    ),
+                    "Sentiment",
+                    "Probability (%)",
+                )
 
 # ---------- Bulk CSV Audit ----------
 elif page == "Bulk CSV Audit":
@@ -492,8 +680,12 @@ elif page == "Bulk CSV Audit":
             kpi(cols[3], "Text column", html.escape(str(column)), "Detected")
             st.subheader("Data Preview")
             table(data.head())
-            limit = st.selectbox("Rows to analyse", [200, 500, 2000, "All rows"], index=1,
-                                 help="Use a smaller number for a quick demo.")
+            limit = st.selectbox(
+                "Rows to analyse",
+                [200, 500, 2000, "All rows"],
+                index=1,
+                help="Use a smaller number for a quick demo.",
+            )
             selected = data if limit == "All rows" else data.head(limit)
             if st.button("Analyse Dataset", type="primary"):
                 if data.empty:
@@ -501,7 +693,8 @@ elif page == "Bulk CSV Audit":
                 else:
                     with st.spinner("Scoring tweets..."):
                         st.session_state.bulk_result = predict_texts(
-                            selected[column].fillna("").astype(str).tolist())
+                            selected[column].fillna("").astype(str).tolist()
+                        )
                         st.session_state.bulk_time = now()
         except Exception as e:
             st.error(f"CSV processing error: {e}")
@@ -510,9 +703,13 @@ elif page == "Bulk CSV Audit":
         result = st.session_state.bulk_result
         st.subheader("Analysis Results")
         table(result)
-        st.download_button("Download analysed CSV", result.to_csv(index=False).encode("utf-8"),
-                           file_name="socialpulse_results.csv", mime="text/csv",
-                           icon=":material/download:")
+        st.download_button(
+            "Download analysed CSV",
+            result.to_csv(index=False).encode("utf-8"),
+            file_name="socialpulse_results.csv",
+            mime="text/csv",
+            icon=":material/download:",
+        )
         with st.container(border=True, key="card_bulk_chart"):
             st.subheader("Sentiment Distribution")
             left, right = st.columns(2)
@@ -531,15 +728,22 @@ elif page == "Model Performance":
         average = "weighted avg" if "weighted avg" in report else "macro avg"
         kpi_cols = st.columns(4)
         kpi(kpi_cols[0], "Test accuracy", accuracy_text, "From metrics.json")
-        for col, (label, key) in zip(kpi_cols[1:], [("Precision", "precision"), ("Recall", "recall"),
-                                                   ("F1 score", "f1-score")]):
+        for col, (label, key) in zip(
+            kpi_cols[1:],
+            [("Precision", "precision"), ("Recall", "recall"), ("F1 score", "f1-score")],
+        ):
             value = report.get(average, {}).get(key)
             kpi(col, label, "Unavailable" if value is None else f"{value:.1%}", average.capitalize())
-        rows = [{"Class": label,
-                 "Precision": f"{report[label]['precision']:.3f}",
-                 "Recall": f"{report[label]['recall']:.3f}",
-                 "F1 Score": f"{report[label]['f1-score']:.3f}"}
-                for label in ["Negative", "Neutral", "Positive"] if label in report]
+        rows = [
+            {
+                "Class": label,
+                "Precision": f"{report[label]['precision']:.3f}",
+                "Recall": f"{report[label]['recall']:.3f}",
+                "F1 Score": f"{report[label]['f1-score']:.3f}",
+            }
+            for label in ["Negative", "Neutral", "Positive"]
+            if label in report
+        ]
         st.subheader("Classification Report")
         if rows:
             table(pd.DataFrame(rows))
@@ -549,54 +753,101 @@ elif page == "Model Performance":
         st.subheader("Confusion Matrix")
         if "confusion_matrix" in metrics:
             names = ["Negative", "Neutral", "Positive"]
-            fig = px.imshow(metrics["confusion_matrix"], x=names, y=names, text_auto=True,
-                            color_continuous_scale="Blues", aspect="auto",
-                            labels=dict(x="Predicted", y="Actual", color="Count"))
+            fig = px.imshow(
+                metrics["confusion_matrix"],
+                x=names,
+                y=names,
+                text_auto=True,
+                color_continuous_scale="Blues",
+                aspect="auto",
+                labels=dict(x="Predicted", y="Actual", color="Count"),
+            )
             fig.update_layout(coloraxis_colorbar=dict(thickness=10, len=0.9, title_text=""))
             chart(fig, 380)
         else:
             st.info("No confusion matrix is saved in metrics.json.")
 
         history = metrics.get("history", {})
-        for column, key, title in zip(st.columns(2), ["accuracy", "val_accuracy"],
-                                      ["Training Accuracy", "Validation Accuracy"]):
+        for column, key, title in zip(
+            st.columns(2),
+            ["accuracy", "val_accuracy"],
+            ["Training Accuracy", "Validation Accuracy"],
+        ):
             with column:
                 st.subheader(title)
                 values = history.get(key)
                 if values:
-                    fig = px.line(x=list(range(1, len(values) + 1)), y=values, markers=True,
-                                  labels={"x": "Epoch", "y": "Accuracy"})
-                    fig.update_xaxes(nticks=8, tickformat="d", dtick=1 if len(values) <= 10 else None)
+                    fig = px.line(
+                        x=list(range(1, len(values) + 1)),
+                        y=values,
+                        markers=True,
+                        labels={"x": "Epoch", "y": "Accuracy"},
+                    )
+                    fig.update_xaxes(
+                        nticks=8, tickformat="d", dtick=1 if len(values) <= 10 else None
+                    )
                     fig.update_yaxes(tickformat=".1%" if max(values) <= 1 else None)
                     fig.update_traces(cliponaxis=False)
-                    fig.update_traces(line_color="#12A594" if key == "val_accuracy" else "#4C7DFF")
+                    fig.update_traces(
+                        line_color="#12A594" if key == "val_accuracy" else "#4C7DFF"
+                    )
                     chart(fig)
                 else:
                     st.info(f"No {title.lower()} history is saved.")
 
-    st.subheader("Model information")
-    labels = metadata.get("labels", ["Negative", "Neutral", "Positive"])
-    table(pd.DataFrame([
-        ("Architecture", "Bidirectional LSTM"), ("Classes", ", ".join(map(str, labels))),
-        ("Sequence length", metadata["max_len"]), ("Parameters", f"{model.count_params():,}"),
-        ("Words seen by tokenizer", f"{len(tokenizer.word_index):,}"),
-    ], columns=["Property", "Value"]))
+        st.subheader("Model information")
+        labels = metadata.get("labels", ["Negative", "Neutral", "Positive"])
+        table(
+            pd.DataFrame(
+                [
+                    ("Architecture", "Bidirectional LSTM"),
+                    ("Classes", ", ".join(map(str, labels))),
+                    ("Sequence length", metadata["max_len"]),
+                    ("Parameters", f"{model.count_params():,}"),
+                    ("Words seen by tokenizer", f"{len(tokenizer.word_index):,}"),
+                ],
+                columns=["Property", "Value"],
+            )
+        )
 
 # ---------- About Project ----------
 else:
-    header("About Project", "SocialPulse – AI-Based Twitter Sentiment Analysis &amp; Opinion Mining Platform")
+    header(
+        "About Project",
+        "SocialPulse – AI-Based Twitter Sentiment Analysis &amp; Opinion Mining Platform",
+    )
     with st.container(border=True, key="card_about"):
-        st.write("An AI-powered Twitter sentiment analysis platform that uses Natural Language Processing "
-                 "and a Bidirectional LSTM model to classify tweets into Positive, Neutral "
-                 "and Negative sentiments.")
+        st.write(
+            "An AI-powered Twitter sentiment analysis platform that uses Natural Language Processing "
+            "and a Bidirectional LSTM model to classify tweets into Positive, Neutral "
+            "and Negative sentiments."
+        )
     sections = {
-        "Objectives": ["Classify tweets into three sentiments", "Analyse public opinion quickly",
-                       "Make model quality visible"],
-        "Features": ["Analytics dashboard and tweet search", "Single text inspector with samples",
-                     "Bulk CSV audit with download", "Model performance report"],
-        "Workflow": ["Load tweet text", "Clean it with the project's preprocessing",
-                     "Tokenize and pad", "Predict class probabilities with the BiLSTM", "Report results"],
-        "Technology stack": ["Python and NLP", "TensorFlow/Keras BiLSTM", "Pandas", "Plotly", "Streamlit"],
+        "Objectives": [
+            "Classify tweets into three sentiments",
+            "Analyse public opinion quickly",
+            "Make model quality visible",
+        ],
+        "Features": [
+            "Analytics dashboard and tweet search",
+            "Single text inspector with samples",
+            "Bulk CSV audit with download",
+            "Model performance report",
+        ],
+        "Workflow": [
+            "Load tweet text",
+            "Clean it with the project's preprocessing",
+            "Tokenize and pad",
+            "Predict class probabilities with the BiLSTM",
+            "Report results",
+        ],
+        "Technology stack": [
+            "Python and NLP",
+            "TensorFlow/Keras BiLSTM",
+            "Pandas",
+            "Plotly",
+            "Streamlit",
+        ],
     }
     for i, (title, items) in enumerate(sections.items()):
         if i % 2 == 0:
