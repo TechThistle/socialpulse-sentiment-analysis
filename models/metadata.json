@@ -1,0 +1,11 @@
+{
+  "labels": [
+    "Negative",
+    "Neutral",
+    "Positive"
+  ],
+  "max_len": 100,
+  "vocab_size": 30000,
+  "text_column": "clean_text",
+  "label_column": "category"
+}
