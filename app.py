@@ -394,25 +394,50 @@ def _build_bilstm_fallback(metadata, num_classes):
     return tf.keras.Model(inputs=inputs, outputs=outputs)
 
 
+def _load_patched_keras_archive(model_path):
+    with zipfile.ZipFile(model_path, "r") as zin:
+        if "config.json" not in zin.namelist():
+            raise ValueError("config.json missing in .keras archive")
+        cfg = json.loads(zin.read("config.json").decode("utf-8"))
+
+        def _clean_node(obj):
+            if isinstance(obj, dict):
+                obj.pop("batch_input_shape", None)
+                for v in obj.values():
+                    _clean_node(v)
+            elif isinstance(obj, list):
+                for v in obj:
+                    _clean_node(v)
+
+        _clean_node(cfg)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            patched_path = Path(tmpdir) / "patched.keras"
+            with zipfile.ZipFile(patched_path, "w", zipfile.ZIP_DEFLATED) as zout:
+                for item in zin.infolist():
+                    data = zin.read(item.filename)
+                    if item.filename == "config.json":
+                        data = json.dumps(cfg).encode("utf-8")
+                    zout.writestr(item, data)
+            return tf.keras.models.load_model(patched_path, compile=False)
+
+
 def _load_keras_model(model_path, metadata):
     errors = []
 
-    # 1. Keras 3 safe_mode=False (handles older batch_input_shape configs)
+    try:
+        return _load_patched_keras_archive(model_path)
+    except Exception as exc:
+        errors.append(f"patched_archive: {exc}")
+
     try:
         return tf.keras.models.load_model(model_path, compile=False, safe_mode=False)
-    except TypeError:
-        try:
-            return tf.keras.models.load_model(model_path, compile=False)
-        except Exception as exc:
-            errors.append(f"load_model: {exc}")
     except Exception as exc:
         errors.append(f"safe_mode=False: {exc}")
 
-    # 2. Local weights file if present
     weights_file = model_path.parent / "bilstm.weights.h5"
     labels = metadata.get("labels", ["Negative", "Neutral", "Positive"])
     model = _build_bilstm_fallback(metadata, len(labels))
-
     if weights_file.exists():
         try:
             model.load_weights(weights_file)
@@ -420,7 +445,6 @@ def _load_keras_model(model_path, metadata):
         except Exception as exc:
             errors.append(f"weights_h5: {exc}")
 
-    # 3. Extract weights directly from .keras archive
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
             with zipfile.ZipFile(model_path, "r") as zf:
